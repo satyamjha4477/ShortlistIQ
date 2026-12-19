@@ -12,5 +12,5 @@
     "resolveJsonModule": true,
     "isolatedModules": true
   },
-  "include": ["src", "api", "prisma", "vite.config.ts", "prisma.config.ts"]
+  "include": ["src", "server", "prisma", "vite.config.ts", "prisma.config.ts"]
 }
