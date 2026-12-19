@@ -73,12 +73,35 @@ globalThis["__dirname"] = path.dirname(fileURLToPath(import.meta.url));
 var PrismaClient = getPrismaClientClass();
 
 // server/lib/db.ts
-var connectionString = process.env.DATABASE_URL;
+var raw2 = process.env.DATABASE_URL ?? "";
+var trimmed = raw2.trim();
+var connectionString = trimmed.replace(/^psql\s+/i, "").replace(/^["']+|["']+$/g, "").trim();
 if (!connectionString) {
   throw new Error("DATABASE_URL is not set");
 }
+var parsed = null;
+try {
+  parsed = new URL(connectionString);
+} catch {
+  parsed = null;
+}
+console.log("[ShortlistIQ DB Init]", {
+  rawLen: raw2.length,
+  cleanLen: connectionString.length,
+  hadQuotes: /^["']|["']$/.test(trimmed),
+  hasWhitespace: /\s/.test(connectionString),
+  parsedOk: Boolean(parsed),
+  protocol: parsed?.protocol ?? null,
+  hasHost: Boolean(parsed?.hostname),
+  hasPooler: Boolean(parsed?.hostname?.includes("-pooler"))
+});
+if (!parsed || !/^postgres(ql)?:$/i.test(parsed.protocol) || !parsed.hostname) {
+  throw new Error(
+    `Invalid DATABASE_URL format (rawLen=${raw2.length}, cleanLen=${connectionString.length}, hadQuotes=${/^["']|["']$/.test(trimmed)}, hasWhitespace=${/\s/.test(connectionString)}, protocol=${parsed?.protocol ?? "none"}, hasHost=${Boolean(parsed?.hostname)})`
+  );
+}
 var globalForPrisma = globalThis;
-var adapter = new PrismaNeon({ connectionString });
+var adapter = new PrismaNeon({ connectionString: parsed.toString() });
 var prisma = globalForPrisma.prisma ?? new PrismaClient({
   adapter
 });
@@ -134,8 +157,8 @@ async function parseResumeBuffer(buffer, fileName, mimeType) {
 function redactForBlindScreening(rawText) {
   const lines = rawText.split("\n");
   const maskedLines = lines.map((line, index) => {
-    const trimmed = line.trim();
-    if (index < 3 && trimmed.length > 1 && trimmed.length <= 50 && !/[@|http|www|summary|experience|education|skills|projects]/i.test(trimmed) && /^[A-Za-z][A-Za-z .'-]+$/.test(trimmed)) {
+    const trimmed2 = line.trim();
+    if (index < 3 && trimmed2.length > 1 && trimmed2.length <= 50 && !/[@|http|www|summary|experience|education|skills|projects]/i.test(trimmed2) && /^[A-Za-z][A-Za-z .'-]+$/.test(trimmed2)) {
       return "[REDACTED CANDIDATE NAME]";
     }
     return line;
@@ -258,8 +281,8 @@ function clampScore(value) {
 }
 function computeOverallScore(scores, weights) {
   const w = normalizeWeights(weights);
-  const raw2 = (clampScore(scores.skillsScore) * w.skills + clampScore(scores.experienceScore) * w.experience + clampScore(scores.projectsScore) * w.projects + clampScore(scores.communicationScore) * w.communication) / 100;
-  return clampScore(raw2);
+  const raw3 = (clampScore(scores.skillsScore) * w.skills + clampScore(scores.experienceScore) * w.experience + clampScore(scores.projectsScore) * w.projects + clampScore(scores.communicationScore) * w.communication) / 100;
+  return clampScore(raw3);
 }
 function scoreToTier(overallScore) {
   if (overallScore >= 78) return "STRONG_MATCH";
@@ -748,18 +771,18 @@ function getModels() {
   const fallback = process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-4-hydrogen";
   return primary === fallback ? [primary] : [primary, fallback];
 }
-function extractJsonText(raw2) {
-  const trimmed = raw2.trim();
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return fenced ? fenced[1].trim() : trimmed;
+function extractJsonText(raw3) {
+  const trimmed2 = raw3.trim();
+  const fenced = trimmed2.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return fenced ? fenced[1].trim() : trimmed2;
 }
 function cleanNullable(value) {
   if (!value) return null;
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.toLowerCase() === "null" || trimmed.toLowerCase() === "n/a") {
+  const trimmed2 = value.trim();
+  if (!trimmed2 || trimmed2.toLowerCase() === "null" || trimmed2.toLowerCase() === "n/a") {
     return null;
   }
-  return trimmed;
+  return trimmed2;
 }
 async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
@@ -785,8 +808,8 @@ async function generateStructuredJson(options) {
         if (!text) {
           throw new Error(`Empty response from model ${model}`);
         }
-        const parsed = JSON.parse(extractJsonText(text));
-        return options.validate(parsed);
+        const parsed2 = JSON.parse(extractJsonText(text));
+        return options.validate(parsed2);
       } catch (error) {
         lastError = error;
         if (attempt === 0) {
@@ -960,8 +983,8 @@ ${rawJd}
     prompt,
     responseSchema: jobResponseSchema,
     temperature: 0.3,
-    validate: (parsed) => {
-      const data = JobGenerationSchema.parse(parsed);
+    validate: (parsed2) => {
+      const data = JobGenerationSchema.parse(parsed2);
       return {
         ...data,
         platforms: data.platforms.slice(0, 8),
@@ -1009,8 +1032,8 @@ ${params.resumeText}
     prompt,
     responseSchema: screeningResponseSchema,
     temperature: 0.15,
-    validate: (parsed) => {
-      const data = CandidateScreeningSchema.parse(parsed);
+    validate: (parsed2) => {
+      const data = CandidateScreeningSchema.parse(parsed2);
       return {
         ...data,
         candidateName: params.blindScreening ? "Redacted Candidate" : data.candidateName.trim(),
@@ -1054,7 +1077,7 @@ async function draftCandidateEmail(params) {
     prompt,
     responseSchema: emailResponseSchema,
     temperature: 0.45,
-    validate: (parsed) => EmailDraftSchema.parse(parsed)
+    validate: (parsed2) => EmailDraftSchema.parse(parsed2)
   });
 }
 
@@ -1078,8 +1101,8 @@ function escapeCsv(value) {
   }
   return str;
 }
-function parseJobRubric(raw2) {
-  return RubricSchema.parse(raw2);
+function parseJobRubric(raw3) {
+  return RubricSchema.parse(raw3);
 }
 async function runWithConcurrency(items, limit, worker) {
   const results = new Array(items.length);
@@ -1335,7 +1358,7 @@ app.post(
       const rubric = parseJobRubric(job.rubric);
       const outcomes = await runWithConcurrency(files, 3, async (file) => {
         try {
-          const parsed = await parseResumeBuffer(
+          const parsed2 = await parseResumeBuffer(
             file.buffer,
             file.originalname,
             file.mimetype
@@ -1344,7 +1367,7 @@ app.post(
             where: {
               jobId_contentHash: {
                 jobId,
-                contentHash: parsed.contentHash
+                contentHash: parsed2.contentHash
               }
             }
           });
@@ -1355,7 +1378,7 @@ app.post(
               existingCandidateId: duplicate.id
             };
           }
-          const textForAi = blindScreening ? redactForBlindScreening(parsed.rawText) : parsed.rawText;
+          const textForAi = blindScreening ? redactForBlindScreening(parsed2.rawText) : parsed2.rawText;
           const screened = await screenCandidateResume({
             jobTitle: job.title,
             rawJd: job.rawJd,
@@ -1379,14 +1402,14 @@ app.post(
             data: {
               jobId,
               fileName: storedFileName,
-              contentHash: parsed.contentHash,
+              contentHash: parsed2.contentHash,
               blindScreened: blindScreening,
               candidateName: screened.candidateName,
               email: screened.email,
               phone: screened.phone,
               location: screened.location,
-              rawText: blindScreening ? textForAi : parsed.rawText,
-              parseWarning: parsed.parseWarning,
+              rawText: blindScreening ? textForAi : parsed2.rawText,
+              parseWarning: parsed2.parseWarning,
               skillsScore: screened.skillsScore,
               experienceScore: screened.experienceScore,
               projectsScore: screened.projectsScore,
