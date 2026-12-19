@@ -756,8 +756,11 @@ function buildDemoCandidatesPayload(jobId) {
 import "dotenv/config";
 import { GoogleGenAI, Type } from "@google/genai";
 var cachedClient = null;
+function cleanEnv(value) {
+  return (value ?? "").trim().replace(/^["']+|["']+$/g, "").trim();
+}
 function getClient() {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = cleanEnv(process.env.GEMINI_API_KEY);
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not set in environment variables.");
   }
@@ -767,8 +770,8 @@ function getClient() {
   return cachedClient;
 }
 function getModels() {
-  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
-  const fallback = process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-4-hydrogen";
+  const primary = cleanEnv(process.env.GEMINI_MODEL) || "gemini-3.5-flash-lite";
+  const fallback = cleanEnv(process.env.GEMINI_FALLBACK_MODEL) || "gemini-4-hydrogen";
   return primary === fallback ? [primary] : [primary, fallback];
 }
 function extractJsonText(raw3) {
@@ -1123,7 +1126,7 @@ app.get("/api/health", async (_req, res, next) => {
     res.json({
       ok: true,
       db: "connected",
-      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite"
+      model: process.env.GEMINI_MODEL?.trim().replace(/^["']+|["']+$/g, "").trim() || "gemini-3.5-flash-lite"
     });
   } catch (error) {
     next(error);

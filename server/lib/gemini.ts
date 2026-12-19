@@ -15,9 +15,12 @@ import {
 } from "./schemas";
 
 let cachedClient: GoogleGenAI | null = null;
+function cleanEnv(value?: string): string {
+  return (value ?? "").trim().replace(/^["']+|["']+$/g, "").trim();
+}
 
 function getClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = cleanEnv(process.env.GEMINI_API_KEY);
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY is not set in environment variables.");
   }
@@ -28,8 +31,8 @@ function getClient(): GoogleGenAI {
 }
 
 function getModels(): string[] {
-  const primary = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
-  const fallback = process.env.GEMINI_FALLBACK_MODEL?.trim() || "gemini-4-hydrogen";
+  const primary = cleanEnv(process.env.GEMINI_MODEL) || "gemini-3.5-flash-lite";
+  const fallback = cleanEnv(process.env.GEMINI_FALLBACK_MODEL) || "gemini-4-hydrogen";
   return primary === fallback ? [primary] : [primary, fallback];
 }
 

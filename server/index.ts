@@ -82,7 +82,9 @@ app.get("/api/health", async (_req, res, next) => {
     res.json({
       ok: true,
       db: "connected",
-      model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+      model:
+        process.env.GEMINI_MODEL?.trim().replace(/^["']+|["']+$/g, "").trim() ||
+        "gemini-3.5-flash-lite",
     });
   } catch (error) {
     next(error);
