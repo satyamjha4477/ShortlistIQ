@@ -114,6 +114,24 @@ export const UpdatePostingRequestSchema = z.object({
   postingBody: z.string().trim().min(40, "Posting body must be at least 40 characters.").max(20000),
 });
 
+export const RegisterRequestSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, "Name must be at least 2 characters.")
+    .max(80, "Name is too long."),
+  email: z.string().trim().toLowerCase().email("Please enter a valid email."),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters.")
+    .max(128, "Password is too long."),
+});
+
+export const LoginRequestSchema = z.object({
+  email: z.string().trim().toLowerCase().email("Please enter a valid email."),
+  password: z.string().min(1, "Please enter your password.").max(128),
+});
+
 export type Weights = z.infer<typeof WeightsSchema>;
 export type Rubric = z.infer<typeof RubricSchema>;
 export type PlatformRec = z.infer<typeof PlatformRecSchema>;

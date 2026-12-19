@@ -5,6 +5,8 @@ import {
   Home,
   LayoutDashboard,
   Loader2,
+  LogIn,
+  LogOut,
   Menu,
   Play,
   Plus,
@@ -16,6 +18,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { AuthModal } from "./components/AuthModal";
 import { CandidateDrawer } from "./components/CandidateDrawer";
 import { CandidatesView } from "./components/CandidatesView";
 import { JobRubricView } from "./components/JobRubricView";
@@ -23,8 +26,8 @@ import { LandingPage } from "./components/LandingPage";
 import { NewJobModal } from "./components/NewJobModal";
 import { OverviewView } from "./components/OverviewView";
 import { ScreenView } from "./components/ScreenView";
-import { api } from "./lib/api";
-import type { Candidate, Job, JobSummary } from "./types";
+import { api, getInitials } from "./lib/api";
+import type { AuthUser, Candidate, Job, JobSummary } from "./types";
 
 type AppView = "overview" | "screen" | "candidates" | "rubric";
 
@@ -61,6 +64,15 @@ export function App() {
     null,
   );
 
+  // Auth state
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<"login" | "register">(
+    "login",
+  );
+  const [loggingOut, setLoggingOut] = useState(false);
+
   const [loadingJobs, setLoadingJobs] = useState(false);
   const [loadingJobId, setLoadingJobId] = useState<string | null>(null);
   const [demoLoading, setDemoLoading] = useState(false);
@@ -78,6 +90,25 @@ export function App() {
     const timer = window.setTimeout(() => setNotice(null), 4000);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // Hydrate current JWT session cookie on app load
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getMe()
+      .then(({ user }) => {
+        if (!cancelled) setCurrentUser(user);
+      })
+      .catch(() => {
+        if (!cancelled) setCurrentUser(null);
+      })
+      .finally(() => {
+        if (!cancelled) setAuthReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const navigatePath = useCallback((nextPath: string) => {
     const normalized = nextPath.startsWith("/app") ? "/app" : "/";
@@ -123,9 +154,9 @@ export function App() {
     }
   }, []);
 
-  // Load jobs list whenever entering /app
+  // Load jobs list whenever entering /app or switching user context
   useEffect(() => {
-    if (path !== "/app") return;
+    if (path !== "/app" || !authReady) return;
     let cancelled = false;
 
     async function bootstrap() {
@@ -134,9 +165,11 @@ export function App() {
       try {
         const fetched = await refreshJobList();
         if (cancelled) return;
-        if (fetched.length > 0 && !activeJob) {
+        if (fetched.length > 0) {
           const { job } = await api.getJob(fetched[0].id);
           if (!cancelled) setActiveJob(job);
+        } else {
+          setActiveJob(null);
         }
       } catch (err) {
         if (!cancelled) {
@@ -155,7 +188,41 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [path, refreshJobList]);
+  }, [path, authReady, currentUser?.id, refreshJobList]);
+
+  function openAuthModal(mode: "login" | "register" = "login") {
+    setAuthModalMode(mode);
+    setAuthModalOpen(true);
+    setMobileNavOpen(false);
+  }
+
+  function handleAuthSuccess(user: AuthUser) {
+    setAuthModalOpen(false);
+    setActiveJob(null);
+    setSelectedCandidate(null);
+    setJobs([]);
+    setCurrentUser(user);
+    setActiveView("overview");
+    navigatePath("/app");
+    setNotice(`Signed in as ${user.name}. Your private workspace is ready.`);
+  }
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    setError(null);
+    try {
+      await api.logout();
+      setActiveJob(null);
+      setSelectedCandidate(null);
+      setJobs([]);
+      setCurrentUser(null);
+      setNotice("Signed out. Switched back to Guest Demo Mode.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to sign out.");
+    } finally {
+      setLoggingOut(false);
+    }
+  }
 
   async function handleTryDemo(reset = false) {
     setDemoLoading(true);
@@ -277,11 +344,22 @@ export function App() {
 
   if (path === "/") {
     return (
-      <LandingPage
-        onLaunchWorkspace={() => navigatePath("/app")}
-        onTryDemo={() => handleTryDemo(false)}
-        demoLoading={demoLoading}
-      />
+      <>
+        <LandingPage
+          user={currentUser}
+          onLaunchWorkspace={() => navigatePath("/app")}
+          onTryDemo={() => handleTryDemo(false)}
+          onOpenAuth={openAuthModal}
+          demoLoading={demoLoading}
+        />
+        <AuthModal
+          open={authModalOpen}
+          initialMode={authModalMode}
+          onClose={() => setAuthModalOpen(false)}
+          onSuccess={handleAuthSuccess}
+          onTryDemo={() => handleTryDemo(false)}
+        />
+      </>
     );
   }
 
@@ -317,7 +395,7 @@ export function App() {
     },
     rubric: {
       label: "Job Posting & Rubric",
-      desc: "Tune weights live to re-rank immediately, copy posting, or review boards.",
+      desc: "Tune weights live to re-rank immediately, edit posting, or review boards.",
     },
   };
 
@@ -411,7 +489,9 @@ export function App() {
       {/* Jobs Switcher */}
       <div className="mt-5 px-3 flex-1 overflow-y-auto min-h-0">
         <div className="px-2.5 pb-2 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
-          <span>Roles ({jobs.length})</span>
+          <span>
+            {currentUser ? "Private Roles" : "Roles"} ({jobs.length})
+          </span>
         </div>
 
         {jobs.length === 0 ? (
@@ -506,20 +586,60 @@ export function App() {
         )}
       </div>
 
-      {/* Bottom Footer */}
-      <div className="p-3 border-t border-slate-800 space-y-1.5 shrink-0">
+      {/* Bottom Footer: Account + Demo Controls */}
+      <div className="p-3 border-t border-slate-800 space-y-2 shrink-0">
+        {currentUser ? (
+          <div className="rounded-xl bg-slate-800/80 border border-slate-700 p-2.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-7 h-7 rounded-lg bg-teal-500/20 border border-teal-500/40 text-teal-300 font-bold text-[11px] flex items-center justify-center shrink-0">
+                {getInitials(currentUser.name)}
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-white truncate">
+                  {currentUser.name}
+                </div>
+                <div className="text-[10px] text-slate-400 truncate">
+                  {currentUser.email}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              disabled={loggingOut}
+              title="Sign out"
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-slate-700/80 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              {loggingOut ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <LogOut className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => openAuthModal("login")}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-xs font-semibold text-teal-300 border border-teal-500/30 transition-colors cursor-pointer"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            Sign In · Private Workspace
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => handleTryDemo(hasDemoJob)}
           disabled={demoLoading}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-teal-300 border border-slate-700 transition-colors cursor-pointer disabled:opacity-60"
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 border border-slate-700 transition-colors cursor-pointer disabled:opacity-60"
         >
           {demoLoading ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" />
           ) : hasDemoJob ? (
             <RotateCcw className="w-3.5 h-3.5" />
           ) : (
-            <Play className="w-3.5 h-3.5 fill-current" />
+            <Play className="w-3.5 h-3.5 fill-current text-teal-300" />
           )}
           {demoLoading
             ? hasDemoJob
@@ -527,13 +647,13 @@ export function App() {
               : "Loading Demo..."
             : hasDemoJob
               ? "Reset Sample Demo"
-              : "Load Live Demo"}
+              : "Load Sample Demo"}
         </button>
 
         <button
           type="button"
           onClick={() => navigatePath("/")}
-          className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
+          className="w-full flex items-center justify-center gap-2 px-3 py-1.5 rounded-xl text-xs font-medium text-slate-400 hover:text-white hover:bg-slate-800/70 transition-colors cursor-pointer"
         >
           <Home className="w-3.5 h-3.5" />
           Back to Landing
@@ -588,6 +708,11 @@ export function App() {
                     DEMO DATA
                   </span>
                 )}
+                {!currentUser && (
+                  <span className="hidden md:inline-flex text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 shrink-0">
+                    Guest Mode
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 truncate hidden sm:block">
                 {activeJob
@@ -597,30 +722,38 @@ export function App() {
             </div>
           </div>
 
-          {activeJob && (
-            <div className="flex items-center gap-2 shrink-0">
-              {activeJob.candidates.length > 0 && (
-                <a
-                  href={api.exportCsvUrl(activeJob.id)}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Export CSV
-                </a>
-              )}
-              {activeView !== "screen" && (
-                <button
-                  type="button"
-                  onClick={() => setActiveView("screen")}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-xl transition-colors shadow-2xs cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Screen Resumes</span>
-                  <span className="sm:hidden">Screen</span>
-                </button>
-              )}
-            </div>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {!currentUser && (
+              <button
+                type="button"
+                onClick={() => openAuthModal("login")}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-colors cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#0D9488]" />
+                Sign In
+              </button>
+            )}
+            {activeJob && activeJob.candidates.length > 0 && (
+              <a
+                href={api.exportCsvUrl(activeJob.id)}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export CSV
+              </a>
+            )}
+            {activeJob && activeView !== "screen" && (
+              <button
+                type="button"
+                onClick={() => setActiveView("screen")}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#0D9488] hover:bg-[#0F766E] rounded-xl transition-colors shadow-2xs cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Screen Resumes</span>
+                <span className="sm:hidden">Screen</span>
+              </button>
+            )}
+          </div>
         </header>
 
         {/* Global Error Banner */}
@@ -658,12 +791,10 @@ export function App() {
 
         {/* Workspace Body */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8">
-          {(loadingJobs && !activeJob) || loadingJobId ? (
+          {!authReady || (loadingJobs && !activeJob) || loadingJobId ? (
             <div className="flex flex-col items-center justify-center py-24 text-slate-500 gap-3">
               <Loader2 className="w-6 h-6 animate-spin text-[#0D9488]" />
-              <span className="text-sm font-medium">
-                Loading workspace...
-              </span>
+              <span className="text-sm font-medium">Loading workspace...</span>
             </div>
           ) : !activeJob ? (
             <div className="max-w-2xl mx-auto mt-10 rounded-2xl bg-white border border-slate-200 p-10 text-center shadow-2xs space-y-5">
@@ -672,12 +803,14 @@ export function App() {
               </div>
               <div className="space-y-2">
                 <h2 className="text-2xl font-bold text-slate-950">
-                  Ready to screen your first role
+                  {currentUser
+                    ? `Welcome, ${currentUser.name.split(" ")[0]}`
+                    : "Ready to screen your first role"}
                 </h2>
                 <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
                   Paste a rough job description to generate a bias-checked
-                  posting, recommended platforms, and weighted rubric—or jump
-                  into the live demo right away.
+                  posting, verified platform links, and weighted rubric—or load
+                  a sample role right away.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
@@ -700,7 +833,7 @@ export function App() {
                   ) : (
                     <Play className="w-4 h-4 fill-current text-[#0D9488]" />
                   )}
-                  Try 1-Click Live Demo
+                  {currentUser ? "Load Sample Role" : "Try 1-Click Live Demo"}
                 </button>
               </div>
             </div>
@@ -749,6 +882,14 @@ export function App() {
         open={newJobOpen}
         onClose={() => setNewJobOpen(false)}
         onCreated={handleJobCreated}
+      />
+
+      <AuthModal
+        open={authModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setAuthModalOpen(false)}
+        onSuccess={handleAuthSuccess}
+        onTryDemo={() => handleTryDemo(false)}
       />
 
       <CandidateDrawer

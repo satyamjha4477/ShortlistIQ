@@ -1,4 +1,5 @@
 import type {
+  AuthUser,
   Candidate,
   CandidateStatus,
   CandidateTier,
@@ -10,7 +11,10 @@ import type {
 } from "../types";
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(url, init);
+  const response = await fetch(url, {
+    credentials: "same-origin",
+    ...init,
+  });
   const text = await response.text();
   let data: Record<string, unknown> = {};
 
@@ -34,6 +38,27 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getMe: () => request<{ user: AuthUser | null }>("/api/auth/me"),
+
+  register: (payload: { name: string; email: string; password: string }) =>
+    request<{ user: AuthUser }>("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { email: string; password: string }) =>
+    request<{ user: AuthUser }>("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+
+  logout: () =>
+    request<{ ok: boolean }>("/api/auth/logout", {
+      method: "POST",
+    }),
+
   listJobs: () => request<{ jobs: JobSummary[] }>("/api/jobs"),
 
   getJob: (jobId: string) => request<{ job: Job }>(`/api/jobs/${jobId}`),
@@ -55,7 +80,7 @@ export const api = {
       }),
     }),
 
-    updateRubric: (jobId: string, rubric: Rubric) =>
+  updateRubric: (jobId: string, rubric: Rubric) =>
     request<{ job: Job }>(`/api/jobs/${jobId}/rubric`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -205,7 +230,9 @@ export function tierMeta(tier: CandidateTier): {
   }
 }
 
-export function severityMeta(severity: "CRITICAL" | "MODERATE" | "MINOR"): string {
+export function severityMeta(
+  severity: "CRITICAL" | "MODERATE" | "MINOR",
+): string {
   switch (severity) {
     case "CRITICAL":
       return "bg-[#FFE4E6] text-[#BE123C] border-rose-200";

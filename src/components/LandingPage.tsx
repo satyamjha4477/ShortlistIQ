@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   FileSearch,
   Loader2,
+  LogIn,
   Mail,
   Play,
   ShieldAlert,
@@ -12,16 +13,21 @@ import {
   Upload,
   Zap,
 } from "lucide-react";
+import type { AuthUser } from "../types";
 
 interface LandingPageProps {
+  user: AuthUser | null;
   onLaunchWorkspace: () => void;
   onTryDemo: () => void;
+  onOpenAuth: (mode?: "login" | "register") => void;
   demoLoading: boolean;
 }
 
 export function LandingPage({
+  user,
   onLaunchWorkspace,
   onTryDemo,
+  onOpenAuth,
   demoLoading,
 }: LandingPageProps) {
   return (
@@ -48,7 +54,7 @@ export function LandingPage({
               Capabilities
             </a>
             <a href="#trust" className="hover:text-slate-900 transition-colors">
-              Fairness & Safety
+              Fairness &amp; Safety
             </a>
           </nav>
 
@@ -65,13 +71,24 @@ export function LandingPage({
               )}
               Live Demo
             </button>
-            <button
-              onClick={onLaunchWorkspace}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#0D9488] rounded-lg hover:bg-[#0F766E] transition-colors shadow-sm cursor-pointer"
-            >
-              Launch Workspace
-              <ArrowRight className="w-4 h-4" />
-            </button>
+
+            {user ? (
+              <button
+                onClick={onLaunchWorkspace}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#0D9488] rounded-lg hover:bg-[#0F766E] transition-colors shadow-sm cursor-pointer"
+              >
+                {user.name.split(" ")[0]}&apos;s Workspace
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                onClick={() => onOpenAuth("login")}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold text-white bg-[#0F172A] rounded-lg hover:bg-slate-800 transition-colors shadow-sm cursor-pointer"
+              >
+                <LogIn className="w-4 h-4 text-teal-300" />
+                Sign In
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -95,9 +112,10 @@ export function LandingPage({
             </h1>
 
             <p className="text-lg text-slate-600 leading-relaxed max-w-xl">
-              Turn a rough job description into a bias-checked posting, weighted
-              rubric, ranked candidate shortlist with verbatim resume quotes,
-              interview questions, and outreach emails—in one workspace.
+              Turn a rough job description into a bias-checked posting, verified
+              platform recommendations, weighted rubric, ranked shortlist with
+              verbatim resume quotes, interview questions, and outreach
+              emails—in one workspace.
             </p>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -118,19 +136,30 @@ export function LandingPage({
                   </>
                 )}
               </button>
-              <button
-                onClick={onLaunchWorkspace}
-                className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
-              >
-                Open Empty Workspace
-                <ArrowRight className="w-4 h-4" />
-              </button>
+
+              {user ? (
+                <button
+                  onClick={onLaunchWorkspace}
+                  className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  Open My Workspace
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  onClick={() => onOpenAuth("login")}
+                  className="inline-flex items-center gap-2 px-6 py-3.5 text-sm font-semibold text-slate-800 bg-white border border-slate-300 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-4 h-4 text-[#0D9488]" />
+                  Sign In / Create Account
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-3 text-xs font-medium text-slate-500">
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-[#0D9488]" />
-                No login required
+                1-click guest demo · Optional private JWT accounts
               </span>
               <span className="inline-flex items-center gap-1.5">
                 <CheckCircle2 className="w-4 h-4 text-[#0D9488]" />
@@ -187,8 +216,8 @@ export function LandingPage({
                     </div>
                   </div>
                   <div className="mt-3 pl-3 border-l-2 border-teal-400 text-xs text-slate-600 italic leading-relaxed">
-                    &ldquo;...cutting malformed JSON errors from 11% to 0.4% with Zod
-                    validation and automatic model fallback.&rdquo;
+                    &ldquo;...cutting malformed JSON errors from 11% to 0.4% with
+                    Zod validation and automatic model fallback.&rdquo;
                   </div>
                 </div>
 
@@ -234,7 +263,8 @@ export function LandingPage({
                         </span>
                       </div>
                       <p className="text-xs text-rose-700 mt-1">
-                        Hidden instruction attempted to force 99/100 score. Blocked.
+                        Hidden instruction attempted to force 99/100 score.
+                        Blocked.
                       </p>
                     </div>
                     <div className="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-mono text-sm font-bold shrink-0">
@@ -255,7 +285,7 @@ export function LandingPage({
             { label: "Resume Formats", value: "PDF / DOCX / TXT" },
             { label: "Scoring Engine", value: "4-Axis Weighted" },
             { label: "Bias Mitigation", value: "Blind Redaction" },
-            { label: "Data Persistence", value: "Neon PostgreSQL" },
+            { label: "Session Security", value: "HttpOnly JWT + Neon" },
           ].map((item) => (
             <div key={item.label} className="text-center md:text-left">
               <div className="text-sm font-bold text-slate-900 font-mono">
@@ -284,19 +314,19 @@ export function LandingPage({
               step: "01",
               icon: Sparkles,
               title: "Generate Posting & Rubric",
-              body: "Paste a rough JD. ShortlistIQ rewrites it cleanly, flags non-inclusive phrasing, recommends best-fit job boards, and creates a weighted scoring rubric.",
+              body: "Paste a rough JD. ShortlistIQ rewrites it cleanly, flags non-inclusive phrasing, recommends verified job portals with posting links, and creates a weighted scoring rubric.",
             },
             {
               step: "02",
               icon: Upload,
               title: "Batch Screen with Proof",
-              body: "Upload PDF, DOCX, or TXT resumes (or paste text). Each candidate is scored 0–100 with verbatim quotes, gap severity, and duplicate detection.",
+              body: "Upload PDF, DOCX, or TXT resumes (or paste text). Each candidate is scored 0–100 with transparent math, verbatim quotes, gap severity, and duplicate detection.",
             },
             {
               step: "03",
               icon: Mail,
-              title: "Interview & Close the Loop",
-              body: "Inspect the 4-axis score radar, adjust rubric weights live to re-rank immediately, read tailored interview questions, and draft personalized emails.",
+              title: "Compare, Interview & Outreach",
+              body: "Compare top picks side by side, tune rubric weights live to re-rank immediately, review tailored interview questions, and draft personalized emails.",
             },
           ].map((card) => (
             <div
@@ -324,10 +354,7 @@ export function LandingPage({
 
       {/* Core Differentiators */}
       <section id="features" className="max-w-6xl mx-auto px-5 pb-16 md:pb-20">
-        <div
-          id="trust"
-          className="grid md:grid-cols-2 lg:grid-cols-4 gap-5"
-        >
+        <div id="trust" className="grid md:grid-cols-2 lg:grid-cols-4 gap-5">
           {[
             {
               icon: FileSearch,
@@ -392,10 +419,10 @@ export function LandingPage({
               Try Live Demo
             </button>
             <button
-              onClick={onLaunchWorkspace}
+              onClick={() => (user ? onLaunchWorkspace() : onOpenAuth("register"))}
               className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-semibold text-sm transition-colors cursor-pointer"
             >
-              Create New Role
+              {user ? "Open Workspace" : "Create Free Account"}
             </button>
           </div>
         </div>
@@ -409,7 +436,8 @@ export function LandingPage({
             ShortlistIQ
           </div>
           <div>
-            Built for the SuperKreatives Buildathon · React, Express, Prisma, Neon &amp; Gemini API
+            Built for the SuperKreatives Buildathon · React, Express, Prisma, Neon
+            &amp; Gemini API
           </div>
         </div>
       </footer>

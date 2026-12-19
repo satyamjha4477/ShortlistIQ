@@ -2,6 +2,16 @@ import "dotenv/config";
 import express, { type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import { ZodError } from "zod";
+import {
+  clearSessionCookie,
+  getCurrentUser,
+  getOwnerId,
+  hashPassword,
+  resolveAuthUser,
+  setSessionCookie,
+  signSessionToken,
+  verifyPassword,
+} from "./lib/auth";
 import { prisma } from "./lib/db";
 import { buildDemoCandidatesPayload, DEMO_JOB_DATA } from "./lib/demo-data";
 import {
@@ -18,6 +28,8 @@ import { enrichPlatforms } from "./lib/platforms";
 import {
   EmailRequestSchema,
   GenerateJobRequestSchema,
+  LoginRequestSchema,
+  RegisterRequestSchema,
   RubricSchema,
   UpdateCandidateRequestSchema,
   UpdatePostingRequestSchema,
@@ -42,6 +54,16 @@ app.use((_req, res, next) => {
 });
 
 app.use(express.json({ limit: "2mb" }));
+
+// Attach authenticated user (if valid HttpOnly JWT cookie is present)
+app.use(async (req, res, next) => {
+  try {
+    res.locals.user = await resolveAuthUser(req);
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 const ALLOWED_RESUME_EXT = /\.(pdf|docx|txt|md)$/i;
 
@@ -121,15 +143,75 @@ app.get("/api/health", async (_req, res, next) => {
   }
 });
 
+// ---- Auth Routes ----
+
+app.get("/api/auth/me", (_req, res) => {
+  res.json({ user: getCurrentUser(res) });
+});
+
+app.post("/api/auth/register", async (req, res, next) => {
+  try {
+    const { name, email, password } = RegisterRequestSchema.parse(req.body);
+
+    const existing = await prisma.user.findUnique({ where: { email } });
+    if (existing) {
+      res.status(409).json({ error: "An account with this email already exists." });
+      return;
+    }
+
+    const user = await prisma.user.create({
+      data: {
+        name,
+        email,
+        passwordHash: hashPassword(password),
+      },
+      select: { id: true, name: true, email: true },
+    });
+
+    const token = await signSessionToken(user);
+    setSessionCookie(res, token);
+    res.status(201).json({ user });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth/login", async (req, res, next) => {
+  try {
+    const { email, password } = LoginRequestSchema.parse(req.body);
+
+    const record = await prisma.user.findUnique({ where: { email } });
+    if (!record || !verifyPassword(password, record.passwordHash)) {
+      res.status(401).json({ error: "Invalid email or password." });
+      return;
+    }
+
+    const user = { id: record.id, name: record.name, email: record.email };
+    const token = await signSessionToken(user);
+    setSessionCookie(res, token);
+    res.json({ user });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.post("/api/auth/logout", (_req, res) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
+});
+
+// ---- Demo & Job Routes (scoped to signed-in userId, or null for Guest Demo) ----
+
 app.post("/api/demo/load", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const reset = Boolean(req.body?.reset);
 
     if (reset) {
-      await prisma.job.deleteMany({ where: { isDemo: true } });
+      await prisma.job.deleteMany({ where: { isDemo: true, userId: ownerId } });
     } else {
       const existing = await prisma.job.findFirst({
-        where: { isDemo: true },
+        where: { isDemo: true, userId: ownerId },
         include: {
           candidates: {
             orderBy: [{ overallScore: "desc" }, { createdAt: "desc" }],
@@ -146,6 +228,7 @@ app.post("/api/demo/load", async (req, res, next) => {
 
     const createdJob = await prisma.job.create({
       data: {
+        userId: ownerId,
         title: DEMO_JOB_DATA.title,
         companyContext: DEMO_JOB_DATA.companyContext,
         rawJd: DEMO_JOB_DATA.rawJd,
@@ -187,7 +270,9 @@ app.post("/api/demo/load", async (req, res, next) => {
 
 app.get("/api/jobs", async (_req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const jobs = await prisma.job.findMany({
+      where: { userId: ownerId },
       orderBy: { createdAt: "desc" },
       select: {
         id: true,
@@ -238,6 +323,7 @@ app.get("/api/jobs", async (_req, res, next) => {
 
 app.get("/api/jobs/:jobId", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const jobId = String(req.params.jobId);
     const job = await prisma.job.findUnique({
       where: { id: jobId },
@@ -248,7 +334,7 @@ app.get("/api/jobs/:jobId", async (req, res, next) => {
       },
     });
 
-    if (!job) {
+    if (!job || job.userId !== ownerId) {
       res.status(404).json({ error: "Job not found." });
       return;
     }
@@ -261,11 +347,13 @@ app.get("/api/jobs/:jobId", async (req, res, next) => {
 
 app.post("/api/jobs/generate", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const { rawJd, companyContext } = GenerateJobRequestSchema.parse(req.body);
     const generated = await generateJobArtifacts(rawJd, companyContext);
 
     const job = await prisma.job.create({
       data: {
+        userId: ownerId,
         title: generated.title,
         companyContext: companyContext || null,
         rawJd,
@@ -289,6 +377,7 @@ app.post("/api/jobs/generate", async (req, res, next) => {
 
 app.patch("/api/jobs/:jobId/rubric", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const jobId = String(req.params.jobId);
     const { rubric } = UpdateRubricRequestSchema.parse(req.body);
     const normalizedRubric: Rubric = {
@@ -301,7 +390,7 @@ app.patch("/api/jobs/:jobId/rubric", async (req, res, next) => {
       include: { candidates: true },
     });
 
-    if (!existing) {
+    if (!existing || existing.userId !== ownerId) {
       res.status(404).json({ error: "Job not found." });
       return;
     }
@@ -348,13 +437,14 @@ app.patch("/api/jobs/:jobId/rubric", async (req, res, next) => {
 
 app.patch("/api/jobs/:jobId/posting", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const jobId = String(req.params.jobId);
     const { postingHeadline, postingBody } = UpdatePostingRequestSchema.parse(
       req.body,
     );
 
     const existing = await prisma.job.findUnique({ where: { id: jobId } });
-    if (!existing) {
+    if (!existing || existing.userId !== ownerId) {
       res.status(404).json({ error: "Job not found." });
       return;
     }
@@ -377,7 +467,18 @@ app.patch("/api/jobs/:jobId/posting", async (req, res, next) => {
 
 app.delete("/api/jobs/:jobId", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const jobId = String(req.params.jobId);
+
+    const existing = await prisma.job.findUnique({
+      where: { id: jobId },
+      select: { id: true, userId: true },
+    });
+    if (!existing || existing.userId !== ownerId) {
+      res.status(404).json({ error: "Job not found." });
+      return;
+    }
+
     await prisma.job.delete({ where: { id: jobId } });
     res.json({ ok: true });
   } catch (error) {
@@ -390,6 +491,7 @@ app.post(
   upload.array("resumes", 10),
   async (req, res, next) => {
     try {
+      const ownerId = getOwnerId(res);
       const jobId = String(req.params.jobId);
       const blindScreening =
         req.body?.blindScreening === "true" || req.body?.blindScreening === true;
@@ -403,7 +505,7 @@ app.post(
       }
 
       const job = await prisma.job.findUnique({ where: { id: jobId } });
-      if (!job) {
+      if (!job || job.userId !== ownerId) {
         res.status(404).json({ error: "Job not found." });
         return;
       }
@@ -528,6 +630,7 @@ app.post(
 
 app.post("/api/jobs/:jobId/screen-text", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const jobId = String(req.params.jobId);
     const rawText = String(req.body?.text ?? "").trim();
     const fileName =
@@ -543,7 +646,7 @@ app.post("/api/jobs/:jobId/screen-text", async (req, res, next) => {
     }
 
     const job = await prisma.job.findUnique({ where: { id: jobId } });
-    if (!job) {
+    if (!job || job.userId !== ownerId) {
       res.status(404).json({ error: "Job not found." });
       return;
     }
@@ -626,8 +729,19 @@ app.post("/api/jobs/:jobId/screen-text", async (req, res, next) => {
 
 app.patch("/api/candidates/:candidateId", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const candidateId = String(req.params.candidateId);
     const data = UpdateCandidateRequestSchema.parse(req.body);
+
+    const existing = await prisma.candidate.findUnique({
+      where: { id: candidateId },
+      select: { id: true, job: { select: { userId: true } } },
+    });
+
+    if (!existing || existing.job.userId !== ownerId) {
+      res.status(404).json({ error: "Candidate not found." });
+      return;
+    }
 
     const candidate = await prisma.candidate.update({
       where: { id: candidateId },
@@ -642,7 +756,19 @@ app.patch("/api/candidates/:candidateId", async (req, res, next) => {
 
 app.delete("/api/candidates/:candidateId", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const candidateId = String(req.params.candidateId);
+
+    const existing = await prisma.candidate.findUnique({
+      where: { id: candidateId },
+      select: { id: true, job: { select: { userId: true } } },
+    });
+
+    if (!existing || existing.job.userId !== ownerId) {
+      res.status(404).json({ error: "Candidate not found." });
+      return;
+    }
+
     await prisma.candidate.delete({ where: { id: candidateId } });
     res.json({ ok: true });
   } catch (error) {
@@ -652,6 +778,7 @@ app.delete("/api/candidates/:candidateId", async (req, res, next) => {
 
 app.post("/api/candidates/:candidateId/email", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const candidateId = String(req.params.candidateId);
     const payload = EmailRequestSchema.parse(req.body);
 
@@ -660,7 +787,7 @@ app.post("/api/candidates/:candidateId/email", async (req, res, next) => {
       include: { job: true },
     });
 
-    if (!candidate) {
+    if (!candidate || candidate.job.userId !== ownerId) {
       res.status(404).json({ error: "Candidate not found." });
       return;
     }
@@ -694,6 +821,7 @@ app.post("/api/candidates/:candidateId/email", async (req, res, next) => {
 
 app.get("/api/jobs/:jobId/export.csv", async (req, res, next) => {
   try {
+    const ownerId = getOwnerId(res);
     const jobId = String(req.params.jobId);
     const job = await prisma.job.findUnique({
       where: { id: jobId },
@@ -704,7 +832,7 @@ app.get("/api/jobs/:jobId/export.csv", async (req, res, next) => {
       },
     });
 
-    if (!job) {
+    if (!job || job.userId !== ownerId) {
       res.status(404).json({ error: "Job not found." });
       return;
     }
@@ -785,9 +913,12 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 
   if (
     err instanceof Error &&
-    err.message.startsWith("Unsupported file type")
+    (err.message.startsWith("Unsupported file type") ||
+      err.message.startsWith("Server auth is not configured"))
   ) {
-    res.status(400).json({ error: err.message });
+    res.status(err.message.startsWith("Unsupported") ? 400 : 500).json({
+      error: err.message,
+    });
     return;
   }
 

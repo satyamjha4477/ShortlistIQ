@@ -1,3 +1,9 @@
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+}
+
 export interface Weights {
   skills: number;
   experience: number;
