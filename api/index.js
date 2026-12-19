@@ -182,11 +182,14 @@ var RubricSchema = z.object({
   weights: WeightsSchema
 });
 var PlatformRecSchema = z.object({
+  platformId: z.string().min(1).optional(),
   name: z.string().min(1),
   category: z.string().min(1),
   reason: z.string().min(1),
   estimatedFit: z.enum(["HIGH", "MEDIUM", "NICHE"]),
-  postingTip: z.string().min(1)
+  postingTip: z.string().min(1),
+  url: z.string().url().optional(),
+  pricingNote: z.string().min(1).optional()
 });
 var InclusiveNoteSchema = z.object({
   original: z.string().min(1),
@@ -258,6 +261,10 @@ var EmailRequestSchema = z.object({
 });
 var UpdateRubricRequestSchema = z.object({
   rubric: RubricSchema
+});
+var UpdatePostingRequestSchema = z.object({
+  postingHeadline: z.string().trim().min(5, "Headline must be at least 5 characters.").max(200),
+  postingBody: z.string().trim().min(40, "Posting body must be at least 40 characters.").max(2e4)
 });
 var DEFAULT_WEIGHTS = {
   skills: 35,
@@ -755,6 +762,145 @@ function buildDemoCandidatesPayload(jobId) {
 // server/lib/gemini.ts
 import "dotenv/config";
 import { GoogleGenAI, Type } from "@google/genai";
+
+// server/lib/platforms.ts
+var PLATFORM_CATALOG = [
+  {
+    id: "linkedin",
+    name: "LinkedIn",
+    category: "Professional & Global Network",
+    url: "https://business.linkedin.com/in/en/hire/post-jobs",
+    pricingNote: "Free basic listing + paid boost",
+    bestFor: "Experienced engineers, product/design, remote & global roles, mid-to-senior hiring",
+    matchKeywords: ["linkedin"]
+  },
+  {
+    id: "naukri",
+    name: "Naukri.com",
+    category: "India Broad Job Portal",
+    url: "https://www.naukri.com/recruit/free-job-posting",
+    pricingNote: "Free job posting + paid recruiter suites",
+    bestFor: "India-based IT & non-IT roles, mid/senior talent, high applicant volume across Indian cities",
+    matchKeywords: ["naukri"]
+  },
+  {
+    id: "indeed",
+    name: "Indeed India",
+    category: "High-Reach Job Aggregator",
+    url: "https://in.indeed.com/hire/post-job",
+    pricingNote: "Free tier + sponsored posts (also distributes to Glassdoor)",
+    bestFor: "Broad India & global discovery, SMB/enterprise roles, operations, sales, general hiring",
+    matchKeywords: ["indeed", "glassdoor"]
+  },
+  {
+    id: "wellfound",
+    name: "Wellfound",
+    category: "Startup & Tech Talent",
+    url: "https://wellfound.com/recruit/all-features/post-a-job",
+    pricingNote: "Unlimited free job postings + optional promo",
+    bestFor: "Startups, founding engineers, AI/ML builders, product/design, remote-first tech roles",
+    matchKeywords: ["wellfound", "angellist"]
+  },
+  {
+    id: "instahyre",
+    name: "Instahyre",
+    category: "India Curated Tech Hiring",
+    url: "https://www.instahyre.com/employers/register/",
+    pricingNote: "Curated employer plans",
+    bestFor: "India product companies and funded startups hiring vetted mid-to-senior software/AI engineers",
+    matchKeywords: ["instahyre"]
+  },
+  {
+    id: "cutshort",
+    name: "Cutshort",
+    category: "India Tech & AI Startups",
+    url: "https://cutshort.io/hire",
+    pricingNote: "Free to start + paid tiers",
+    bestFor: "Fast-moving Indian tech startups hiring full-stack, AI, and product roles with quick shortlisting",
+    matchKeywords: ["cutshort"]
+  },
+  {
+    id: "hirist",
+    name: "hirist.com",
+    category: "India Premium Tech Niche",
+    url: "https://recruit.hirist.com/",
+    pricingNote: "Tech recruiter plans",
+    bestFor: "Specialized Indian tech roles (ML/AI, DevOps, backend, mobile, IIT/NIT & product talent)",
+    matchKeywords: ["hirist"]
+  },
+  {
+    id: "foundit",
+    name: "foundit",
+    category: "India Enterprise & IT Services",
+    url: "https://recruiter.foundit.in/",
+    pricingNote: "Paid & custom enterprise plans",
+    bestFor: "Enterprise IT, consulting, finance, and experienced corporate roles in India & APAC",
+    matchKeywords: ["foundit", "monster"]
+  },
+  {
+    id: "unstop",
+    name: "Unstop",
+    category: "India Campus & Early Talent",
+    url: "https://unstop.com/employers/ai-sourcing-agent/jobs-internships-listings-jobboard",
+    pricingNote: "Free job & internship listings",
+    bestFor: "Students, freshers, campus drives, hackathons, entry-level SDE & internship roles in India",
+    matchKeywords: ["unstop"]
+  },
+  {
+    id: "internshala",
+    name: "Internshala",
+    category: "India Internships & Freshers",
+    url: "https://internshala.com/employer",
+    pricingNote: "First posting free + paid plans",
+    bestFor: "Internships, college students, and 0\u20131 year entry-level tech, marketing, and operations roles",
+    matchKeywords: ["internshala"]
+  }
+];
+var PLATFORM_IDS = PLATFORM_CATALOG.map((p) => p.id);
+var PLATFORM_BY_ID = new Map(
+  PLATFORM_CATALOG.map((p) => [p.id, p])
+);
+function formatCatalogForPrompt() {
+  return PLATFORM_CATALOG.map(
+    (p) => `- id: "${p.id}" | name: ${p.name} | category: ${p.category} | bestFor: ${p.bestFor} | pricing: ${p.pricingNote}`
+  ).join("\n");
+}
+function matchCatalogItem(platform) {
+  if (platform.platformId) {
+    const byId = PLATFORM_BY_ID.get(platform.platformId.toLowerCase());
+    if (byId) return byId;
+  }
+  const lowerName = (platform.name ?? "").toLowerCase();
+  if (!lowerName) return void 0;
+  return PLATFORM_CATALOG.find(
+    (item) => item.matchKeywords.some((kw) => lowerName.includes(kw))
+  );
+}
+function enrichPlatforms(raw3) {
+  if (!Array.isArray(raw3)) return [];
+  return raw3.filter((item) => Boolean(item && typeof item === "object")).map((item) => {
+    const base = {
+      platformId: typeof item.platformId === "string" ? item.platformId : void 0,
+      name: String(item.name ?? "Job Portal"),
+      category: String(item.category ?? "Job Board"),
+      reason: String(item.reason ?? ""),
+      estimatedFit: item.estimatedFit === "HIGH" || item.estimatedFit === "MEDIUM" || item.estimatedFit === "NICHE" ? item.estimatedFit : "MEDIUM",
+      postingTip: String(item.postingTip ?? ""),
+      url: typeof item.url === "string" ? item.url : void 0,
+      pricingNote: typeof item.pricingNote === "string" ? item.pricingNote : void 0
+    };
+    const matched = matchCatalogItem(base);
+    if (!matched) return base;
+    return {
+      ...base,
+      platformId: matched.id,
+      url: matched.url,
+      pricingNote: base.pricingNote ?? matched.pricingNote
+    };
+  });
+}
+
+// server/lib/gemini.ts
 var cachedClient = null;
 function cleanEnv(value) {
   return (value ?? "").trim().replace(/^["']+|["']+$/g, "").trim();
@@ -855,10 +1001,9 @@ var jobResponseSchema = {
       type: Type.ARRAY,
       items: {
         type: Type.OBJECT,
-        required: ["name", "category", "reason", "estimatedFit", "postingTip"],
+        required: ["platformId", "reason", "estimatedFit", "postingTip"],
         properties: {
-          name: { type: Type.STRING },
-          category: { type: Type.STRING },
+          platformId: { type: Type.STRING, enum: [...PLATFORM_IDS] },
           reason: { type: Type.STRING },
           estimatedFit: { type: Type.STRING, enum: ["HIGH", "MEDIUM", "NICHE"] },
           postingTip: { type: Type.STRING }
@@ -969,8 +1114,10 @@ async function generateJobArtifacts(rawJd, companyContext) {
     "Transform raw job descriptions into:",
     "1) A crisp, compelling, bias-checked job posting ready to publish (use clean markdown headings and bullets).",
     "2) Specific inclusive-language improvements (return an empty array only if none apply).",
-    "3) 5 to 6 tailored job-posting platforms/communities ranked by fit, with concrete posting tips (avoid generic filler).",
-    "4) A structured candidate screening rubric with mustHaves (4-7 items), niceToHaves (3-5 items), redFlags (3-5 items), and scoring weights summing to 100 across skills, experience, projects, and communication."
+    "3) 4 to 5 DISTINCT job-posting platforms chosen STRICTLY from the verified catalog below, ranked by best fit for this role's seniority, domain, location (India vs global), and company stage. Never invent platform IDs. Tailor each reason and postingTip specifically to this JD.",
+    "4) A structured candidate screening rubric with mustHaves (4-7 items), niceToHaves (3-5 items), redFlags (3-5 items), and scoring weights summing to 100 across skills, experience, projects, and communication.",
+    "\nVERIFIED PLATFORM CATALOG:",
+    formatCatalogForPrompt()
   ].join("\n");
   const prompt = [
     companyContext ? `Company context:
@@ -987,10 +1134,34 @@ ${rawJd}
     responseSchema: jobResponseSchema,
     temperature: 0.3,
     validate: (parsed2) => {
-      const data = JobGenerationSchema.parse(parsed2);
+      const raw3 = parsed2;
+      const rawPlatforms = Array.isArray(raw3.platforms) ? raw3.platforms : [];
+      const seen = /* @__PURE__ */ new Set();
+      const hydratedPlatforms = [];
+      for (const entry of rawPlatforms) {
+        if (!entry || typeof entry !== "object") continue;
+        const item = entry;
+        const id = String(item.platformId ?? "").trim().toLowerCase();
+        const catalog = PLATFORM_BY_ID.get(id);
+        if (!catalog || seen.has(catalog.id)) continue;
+        seen.add(catalog.id);
+        hydratedPlatforms.push({
+          platformId: catalog.id,
+          name: catalog.name,
+          category: catalog.category,
+          url: catalog.url,
+          pricingNote: catalog.pricingNote,
+          reason: String(item.reason ?? "").trim(),
+          estimatedFit: item.estimatedFit,
+          postingTip: String(item.postingTip ?? "").trim()
+        });
+      }
+      const data = JobGenerationSchema.parse({
+        ...raw3,
+        platforms: hydratedPlatforms.slice(0, 6)
+      });
       return {
         ...data,
-        platforms: data.platforms.slice(0, 8),
         rubric: {
           ...data.rubric,
           mustHaves: data.rubric.mustHaves.slice(0, 10),
@@ -1086,23 +1257,45 @@ async function draftCandidateEmail(params) {
 
 // server/index.ts
 var app = express();
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  next();
+});
 app.use(express.json({ limit: "2mb" }));
+var ALLOWED_RESUME_EXT = /\.(pdf|docx|txt|md)$/i;
 var upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024,
+    fileSize: 4 * 1024 * 1024,
     files: 10
+  },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_RESUME_EXT.test(file.originalname)) {
+      cb(null, true);
+    } else {
+      cb(new Error("Unsupported file type. Upload PDF, DOCX, TXT, or MD resumes."));
+    }
   }
 });
 function toJson(value) {
   return JSON.parse(JSON.stringify(value));
 }
+function formatJob(job) {
+  return {
+    ...job,
+    platforms: enrichPlatforms(job.platforms)
+  };
+}
 function escapeCsv(value) {
-  const str = String(value ?? "");
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
+  const raw3 = String(value ?? "");
+  const safe = /^[=+\-@\t\r]/.test(raw3) ? `'${raw3}` : raw3;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return str;
+  return safe;
 }
 function parseJobRubric(raw3) {
   return RubricSchema.parse(raw3);
@@ -1148,7 +1341,7 @@ app.post("/api/demo/load", async (req, res, next) => {
         orderBy: { createdAt: "desc" }
       });
       if (existing) {
-        res.json({ job: existing, alreadyLoaded: true });
+        res.json({ job: formatJob(existing), alreadyLoaded: true });
         return;
       }
     }
@@ -1184,7 +1377,7 @@ app.post("/api/demo/load", async (req, res, next) => {
         }
       }
     });
-    res.status(201).json({ job: fullJob, alreadyLoaded: false });
+    res.status(201).json({ job: formatJob(fullJob), alreadyLoaded: false });
   } catch (error) {
     next(error);
   }
@@ -1249,7 +1442,7 @@ app.get("/api/jobs/:jobId", async (req, res, next) => {
       res.status(404).json({ error: "Job not found." });
       return;
     }
-    res.json({ job });
+    res.json({ job: formatJob(job) });
   } catch (error) {
     next(error);
   }
@@ -1274,7 +1467,7 @@ app.post("/api/jobs/generate", async (req, res, next) => {
         candidates: true
       }
     });
-    res.status(201).json({ job });
+    res.status(201).json({ job: formatJob(job) });
   } catch (error) {
     next(error);
   }
@@ -1327,7 +1520,32 @@ app.patch("/api/jobs/:jobId/rubric", async (req, res, next) => {
         }
       }
     });
-    res.json({ job: updated });
+    res.json({ job: formatJob(updated) });
+  } catch (error) {
+    next(error);
+  }
+});
+app.patch("/api/jobs/:jobId/posting", async (req, res, next) => {
+  try {
+    const jobId = String(req.params.jobId);
+    const { postingHeadline, postingBody } = UpdatePostingRequestSchema.parse(
+      req.body
+    );
+    const existing = await prisma.job.findUnique({ where: { id: jobId } });
+    if (!existing) {
+      res.status(404).json({ error: "Job not found." });
+      return;
+    }
+    const updated = await prisma.job.update({
+      where: { id: jobId },
+      data: { postingHeadline, postingBody },
+      include: {
+        candidates: {
+          orderBy: [{ overallScore: "desc" }, { createdAt: "desc" }]
+        }
+      }
+    });
+    res.json({ job: formatJob(updated) });
   } catch (error) {
     next(error);
   }
@@ -1386,7 +1604,7 @@ app.post(
             jobTitle: job.title,
             rawJd: job.rawJd,
             rubric,
-            resumeText: textForAi,
+            resumeText: textForAi.slice(0, 25e3),
             fileName: file.originalname,
             blindScreening
           });
@@ -1411,7 +1629,7 @@ app.post(
               email: screened.email,
               phone: screened.phone,
               location: screened.location,
-              rawText: blindScreening ? textForAi : parsed2.rawText,
+              rawText: (blindScreening ? textForAi : parsed2.rawText).slice(0, 3e4),
               parseWarning: parsed2.parseWarning,
               skillsScore: screened.skillsScore,
               experienceScore: screened.experienceScore,
@@ -1490,7 +1708,7 @@ app.post("/api/jobs/:jobId/screen-text", async (req, res, next) => {
       jobTitle: job.title,
       rawJd: job.rawJd,
       rubric,
-      resumeText: textForAi.slice(0, 3e4),
+      resumeText: textForAi.slice(0, 25e3),
       fileName,
       blindScreening
     });
@@ -1675,9 +1893,15 @@ app.use((err, _req, res, _next) => {
     res.status(400).json({ error: `Upload error: ${err.message}` });
     return;
   }
-  const message = err instanceof Error ? err.message : "An unexpected server error occurred.";
+  if (err instanceof Error && err.message.startsWith("Unsupported file type")) {
+    res.status(400).json({ error: err.message });
+    return;
+  }
   console.error("[ShortlistIQ API Error]", err);
-  res.status(500).json({ error: message });
+  const isProd = process.env.VERCEL === "1";
+  const rawMessage = err instanceof Error ? err.message : "An unexpected server error occurred.";
+  const safeMessage = isProd && !rawMessage.startsWith("AI generation failed") ? "An internal server error occurred. Please try again." : rawMessage;
+  res.status(500).json({ error: safeMessage });
 });
 var port = Number(process.env.PORT || 3001);
 if (!process.env.VERCEL) {

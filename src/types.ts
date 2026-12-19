@@ -14,11 +14,14 @@ export interface Rubric {
 }
 
 export interface PlatformRec {
+  platformId?: string;
   name: string;
   category: string;
   reason: string;
   estimatedFit: "HIGH" | "MEDIUM" | "NICHE";
   postingTip: string;
+  url?: string;
+  pricingNote?: string;
 }
 
 export interface InclusiveNote {

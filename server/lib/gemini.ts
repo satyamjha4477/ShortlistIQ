@@ -13,6 +13,11 @@ import {
   type JobGeneration,
   type Rubric,
 } from "./schemas";
+import {
+  PLATFORM_BY_ID,
+  PLATFORM_IDS,
+  formatCatalogForPrompt,
+} from "./platforms";
 
 let cachedClient: GoogleGenAI | null = null;
 function cleanEnv(value?: string): string {
@@ -131,10 +136,9 @@ const jobResponseSchema: Schema = {
       type: Type.ARRAY,
       items: {
         type: Type.OBJECT,
-        required: ["name", "category", "reason", "estimatedFit", "postingTip"],
+        required: ["platformId", "reason", "estimatedFit", "postingTip"],
         properties: {
-          name: { type: Type.STRING },
-          category: { type: Type.STRING },
+          platformId: { type: Type.STRING, enum: [...PLATFORM_IDS] },
           reason: { type: Type.STRING },
           estimatedFit: { type: Type.STRING, enum: ["HIGH", "MEDIUM", "NICHE"] },
           postingTip: { type: Type.STRING },
@@ -251,8 +255,10 @@ export async function generateJobArtifacts(
     "Transform raw job descriptions into:",
     "1) A crisp, compelling, bias-checked job posting ready to publish (use clean markdown headings and bullets).",
     "2) Specific inclusive-language improvements (return an empty array only if none apply).",
-    "3) 5 to 6 tailored job-posting platforms/communities ranked by fit, with concrete posting tips (avoid generic filler).",
+    "3) 4 to 5 DISTINCT job-posting platforms chosen STRICTLY from the verified catalog below, ranked by best fit for this role's seniority, domain, location (India vs global), and company stage. Never invent platform IDs. Tailor each reason and postingTip specifically to this JD.",
     "4) A structured candidate screening rubric with mustHaves (4-7 items), niceToHaves (3-5 items), redFlags (3-5 items), and scoring weights summing to 100 across skills, experience, projects, and communication.",
+    "\nVERIFIED PLATFORM CATALOG:",
+    formatCatalogForPrompt(),
   ].join("\n");
 
   const prompt = [
@@ -268,10 +274,37 @@ export async function generateJobArtifacts(
     responseSchema: jobResponseSchema,
     temperature: 0.3,
     validate: (parsed) => {
-      const data = JobGenerationSchema.parse(parsed);
+      const raw = parsed as Record<string, unknown>;
+      const rawPlatforms = Array.isArray(raw.platforms) ? raw.platforms : [];
+      const seen = new Set<string>();
+      const hydratedPlatforms = [];
+
+      for (const entry of rawPlatforms) {
+        if (!entry || typeof entry !== "object") continue;
+        const item = entry as Record<string, unknown>;
+        const id = String(item.platformId ?? "").trim().toLowerCase();
+        const catalog = PLATFORM_BY_ID.get(id);
+        if (!catalog || seen.has(catalog.id)) continue;
+        seen.add(catalog.id);
+        hydratedPlatforms.push({
+          platformId: catalog.id,
+          name: catalog.name,
+          category: catalog.category,
+          url: catalog.url,
+          pricingNote: catalog.pricingNote,
+          reason: String(item.reason ?? "").trim(),
+          estimatedFit: item.estimatedFit,
+          postingTip: String(item.postingTip ?? "").trim(),
+        });
+      }
+
+      const data = JobGenerationSchema.parse({
+        ...raw,
+        platforms: hydratedPlatforms.slice(0, 6),
+      });
+
       return {
         ...data,
-        platforms: data.platforms.slice(0, 8),
         rubric: {
           ...data.rubric,
           mustHaves: data.rubric.mustHaves.slice(0, 10),

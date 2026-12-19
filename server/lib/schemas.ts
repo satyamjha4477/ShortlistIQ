@@ -16,11 +16,14 @@ export const RubricSchema = z.object({
 });
 
 export const PlatformRecSchema = z.object({
+  platformId: z.string().min(1).optional(),
   name: z.string().min(1),
   category: z.string().min(1),
   reason: z.string().min(1),
   estimatedFit: z.enum(["HIGH", "MEDIUM", "NICHE"]),
   postingTip: z.string().min(1),
+  url: z.string().url().optional(),
+  pricingNote: z.string().min(1).optional(),
 });
 
 export const InclusiveNoteSchema = z.object({
@@ -104,6 +107,11 @@ export const EmailRequestSchema = z.object({
 
 export const UpdateRubricRequestSchema = z.object({
   rubric: RubricSchema,
+});
+
+export const UpdatePostingRequestSchema = z.object({
+  postingHeadline: z.string().trim().min(5, "Headline must be at least 5 characters.").max(200),
+  postingBody: z.string().trim().min(40, "Posting body must be at least 40 characters.").max(20000),
 });
 
 export type Weights = z.infer<typeof WeightsSchema>;

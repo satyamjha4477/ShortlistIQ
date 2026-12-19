@@ -55,11 +55,21 @@ export const api = {
       }),
     }),
 
-  updateRubric: (jobId: string, rubric: Rubric) =>
+    updateRubric: (jobId: string, rubric: Rubric) =>
     request<{ job: Job }>(`/api/jobs/${jobId}/rubric`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ rubric }),
+    }),
+
+  updatePosting: (
+    jobId: string,
+    payload: { postingHeadline: string; postingBody: string },
+  ) =>
+    request<{ job: Job }>(`/api/jobs/${jobId}/posting`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
     }),
 
   deleteJob: (jobId: string) =>

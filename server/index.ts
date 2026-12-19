@@ -14,29 +14,49 @@ import {
   parseResumeBuffer,
   redactForBlindScreening,
 } from "./lib/parser";
+import { enrichPlatforms } from "./lib/platforms";
 import {
   EmailRequestSchema,
   GenerateJobRequestSchema,
   RubricSchema,
   UpdateCandidateRequestSchema,
+  UpdatePostingRequestSchema,
   UpdateRubricRequestSchema,
   computeOverallScore,
   normalizeWeights,
   scoreToTier,
   type EvidenceItem,
   type GapItem,
+  type PlatformRec,
   type Rubric,
 } from "./lib/schemas";
 
 const app = express();
 
+app.disable("x-powered-by");
+app.use((_req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  next();
+});
+
 app.use(express.json({ limit: "2mb" }));
+
+const ALLOWED_RESUME_EXT = /\.(pdf|docx|txt|md)$/i;
 
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: 5 * 1024 * 1024,
+    fileSize: 4 * 1024 * 1024,
     files: 10,
+  },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_RESUME_EXT.test(file.originalname)) {
+      cb(null, true);
+    } else {
+      cb(new Error("Unsupported file type. Upload PDF, DOCX, TXT, or MD resumes."));
+    }
   },
 });
 
@@ -44,12 +64,22 @@ function toJson(value: unknown) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function formatJob<T extends { platforms: unknown }>(
+  job: T,
+): Omit<T, "platforms"> & { platforms: PlatformRec[] } {
+  return {
+    ...job,
+    platforms: enrichPlatforms(job.platforms),
+  };
+}
+
 function escapeCsv(value: unknown): string {
-  const str = String(value ?? "");
-  if (/[",\n\r]/.test(str)) {
-    return `"${str.replace(/"/g, '""')}"`;
+  const raw = String(value ?? "");
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return str;
+  return safe;
 }
 
 function parseJobRubric(raw: unknown): Rubric {
@@ -109,7 +139,7 @@ app.post("/api/demo/load", async (req, res, next) => {
       });
 
       if (existing) {
-        res.json({ job: existing, alreadyLoaded: true });
+        res.json({ job: formatJob(existing), alreadyLoaded: true });
         return;
       }
     }
@@ -149,7 +179,7 @@ app.post("/api/demo/load", async (req, res, next) => {
       },
     });
 
-    res.status(201).json({ job: fullJob, alreadyLoaded: false });
+    res.status(201).json({ job: formatJob(fullJob), alreadyLoaded: false });
   } catch (error) {
     next(error);
   }
@@ -223,7 +253,7 @@ app.get("/api/jobs/:jobId", async (req, res, next) => {
       return;
     }
 
-    res.json({ job });
+    res.json({ job: formatJob(job) });
   } catch (error) {
     next(error);
   }
@@ -251,7 +281,7 @@ app.post("/api/jobs/generate", async (req, res, next) => {
       },
     });
 
-    res.status(201).json({ job });
+    res.status(201).json({ job: formatJob(job) });
   } catch (error) {
     next(error);
   }
@@ -310,7 +340,36 @@ app.patch("/api/jobs/:jobId/rubric", async (req, res, next) => {
       },
     });
 
-    res.json({ job: updated });
+    res.json({ job: formatJob(updated) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+app.patch("/api/jobs/:jobId/posting", async (req, res, next) => {
+  try {
+    const jobId = String(req.params.jobId);
+    const { postingHeadline, postingBody } = UpdatePostingRequestSchema.parse(
+      req.body,
+    );
+
+    const existing = await prisma.job.findUnique({ where: { id: jobId } });
+    if (!existing) {
+      res.status(404).json({ error: "Job not found." });
+      return;
+    }
+
+    const updated = await prisma.job.update({
+      where: { id: jobId },
+      data: { postingHeadline, postingBody },
+      include: {
+        candidates: {
+          orderBy: [{ overallScore: "desc" }, { createdAt: "desc" }],
+        },
+      },
+    });
+
+    res.json({ job: formatJob(updated) });
   } catch (error) {
     next(error);
   }
@@ -337,7 +396,9 @@ app.post(
       const files = (req.files as Express.Multer.File[] | undefined) ?? [];
 
       if (files.length === 0) {
-        res.status(400).json({ error: "Please upload at least one PDF, DOCX, or TXT resume." });
+        res
+          .status(400)
+          .json({ error: "Please upload at least one PDF, DOCX, or TXT resume." });
         return;
       }
 
@@ -382,7 +443,7 @@ app.post(
             jobTitle: job.title,
             rawJd: job.rawJd,
             rubric,
-            resumeText: textForAi,
+            resumeText: textForAi.slice(0, 25000),
             fileName: file.originalname,
             blindScreening,
           });
@@ -414,7 +475,7 @@ app.post(
               email: screened.email,
               phone: screened.phone,
               location: screened.location,
-              rawText: blindScreening ? textForAi : parsed.rawText,
+              rawText: (blindScreening ? textForAi : parsed.rawText).slice(0, 30000),
               parseWarning: parsed.parseWarning,
               skillsScore: screened.skillsScore,
               experienceScore: screened.experienceScore,
@@ -469,11 +530,15 @@ app.post("/api/jobs/:jobId/screen-text", async (req, res, next) => {
   try {
     const jobId = String(req.params.jobId);
     const rawText = String(req.body?.text ?? "").trim();
-    const fileName = String(req.body?.fileName ?? "pasted_resume.txt").trim() || "pasted_resume.txt";
+    const fileName =
+      String(req.body?.fileName ?? "pasted_resume.txt").trim() ||
+      "pasted_resume.txt";
     const blindScreening = Boolean(req.body?.blindScreening);
 
     if (rawText.length < 60) {
-      res.status(400).json({ error: "Please paste at least 60 characters of resume text." });
+      res
+        .status(400)
+        .json({ error: "Please paste at least 60 characters of resume text." });
       return;
     }
 
@@ -503,7 +568,7 @@ app.post("/api/jobs/:jobId/screen-text", async (req, res, next) => {
       jobTitle: job.title,
       rawJd: job.rawJd,
       rubric,
-      resumeText: textForAi.slice(0, 30000),
+      resumeText: textForAi.slice(0, 25000),
       fileName,
       blindScreening,
     });
@@ -706,7 +771,9 @@ app.get("/api/jobs/:jobId/export.csv", async (req, res, next) => {
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof ZodError) {
     res.status(400).json({
-      error: err.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; "),
+      error: err.issues
+        .map((i) => `${i.path.join(".") || "input"}: ${i.message}`)
+        .join("; "),
     });
     return;
   }
@@ -716,10 +783,25 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     return;
   }
 
-  const message =
-    err instanceof Error ? err.message : "An unexpected server error occurred.";
+  if (
+    err instanceof Error &&
+    err.message.startsWith("Unsupported file type")
+  ) {
+    res.status(400).json({ error: err.message });
+    return;
+  }
+
   console.error("[ShortlistIQ API Error]", err);
-  res.status(500).json({ error: message });
+
+  const isProd = process.env.VERCEL === "1";
+  const rawMessage =
+    err instanceof Error ? err.message : "An unexpected server error occurred.";
+  const safeMessage =
+    isProd && !rawMessage.startsWith("AI generation failed")
+      ? "An internal server error occurred. Please try again."
+      : rawMessage;
+
+  res.status(500).json({ error: safeMessage });
 });
 
 const port = Number(process.env.PORT || 3001);

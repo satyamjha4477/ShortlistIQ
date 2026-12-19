@@ -1,5 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  Calculator,
+  Check,
   Download,
   EyeOff,
   Loader2,
@@ -7,16 +9,19 @@ import {
   MapPin,
   Quote,
   RotateCcw,
+  Scale,
   Search,
   ShieldAlert,
   Sparkles,
   Upload,
   Users,
+  X,
 } from "lucide-react";
 import {
   STATUS_OPTIONS,
   api,
   getInitials,
+  severityMeta,
   statusMeta,
   tierMeta,
 } from "../lib/api";
@@ -48,12 +53,24 @@ export function CandidatesView({
   const [statusFilter, setStatusFilter] = useState<"ALL" | CandidateStatus>(
     "ALL",
   );
+  const [minScore, setMinScore] = useState<number>(0);
   const [flaggedOnly, setFlaggedOnly] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>("overallScore");
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Preserve canonical rank by weighted overall score across the full job pool
+  // Side-by-side comparison state (2-3 candidates)
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+
+  useEffect(() => {
+    setCompareIds((prev) =>
+      prev.filter((id) => job.candidates.some((c) => c.id === id)),
+    );
+  }, [job.id, job.candidates]);
+
+  const weights = job.rubric.weights;
+
   const rankById = useMemo(() => {
     const sorted = [...job.candidates].sort(
       (a, b) => b.overallScore - a.overallScore,
@@ -63,6 +80,14 @@ export function CandidatesView({
     return map;
   }, [job.candidates]);
 
+  const compareCandidates = useMemo(
+    () =>
+      compareIds
+        .map((id) => job.candidates.find((c) => c.id === id))
+        .filter((c): c is Candidate => Boolean(c)),
+    [compareIds, job.candidates],
+  );
+
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
 
@@ -70,6 +95,7 @@ export function CandidatesView({
       .filter((c) => {
         if (tierFilter !== "ALL" && c.tier !== tierFilter) return false;
         if (statusFilter !== "ALL" && c.status !== statusFilter) return false;
+        if (minScore > 0 && c.overallScore < minScore) return false;
         if (flaggedOnly && !c.keywordStuffingFlag) return false;
 
         if (!query) return true;
@@ -95,12 +121,21 @@ export function CandidatesView({
         if (b[sortBy] !== a[sortBy]) return b[sortBy] - a[sortBy];
         return b.overallScore - a.overallScore;
       });
-  }, [job.candidates, search, tierFilter, statusFilter, flaggedOnly, sortBy]);
+  }, [
+    job.candidates,
+    search,
+    tierFilter,
+    statusFilter,
+    minScore,
+    flaggedOnly,
+    sortBy,
+  ]);
 
   const hasActiveFilters =
     Boolean(search.trim()) ||
     tierFilter !== "ALL" ||
     statusFilter !== "ALL" ||
+    minScore > 0 ||
     flaggedOnly;
 
   const flaggedCount = job.candidates.filter(
@@ -111,8 +146,21 @@ export function CandidatesView({
     setSearch("");
     setTierFilter("ALL");
     setStatusFilter("ALL");
+    setMinScore(0);
     setFlaggedOnly(false);
     setSortBy("overallScore");
+  }
+
+  function toggleCompare(candidateId: string) {
+    setCompareIds((prev) => {
+      if (prev.includes(candidateId)) {
+        return prev.filter((id) => id !== candidateId);
+      }
+      if (prev.length >= 3) {
+        return [...prev.slice(1), candidateId];
+      }
+      return [...prev, candidateId];
+    });
   }
 
   async function handleInlineStatus(
@@ -194,6 +242,18 @@ export function CandidatesView({
             </select>
 
             <select
+              value={minScore}
+              onChange={(e) => setMinScore(Number(e.target.value))}
+              aria-label="Filter by minimum score"
+              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 focus:border-[#0D9488] focus:outline-none cursor-pointer"
+            >
+              <option value={0}>Min Score: Any</option>
+              <option value={80}>Score 80+</option>
+              <option value={70}>Score 70+</option>
+              <option value={60}>Score 60+</option>
+            </select>
+
+            <select
               value={statusFilter}
               onChange={(e) =>
                 setStatusFilter(e.target.value as "ALL" | CandidateStatus)
@@ -239,7 +299,7 @@ export function CandidatesView({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
-          <div className="flex items-center gap-3 text-slate-500">
+          <div className="flex flex-wrap items-center gap-3 text-slate-500">
             <span>
               Showing{" "}
               <span className="font-mono font-bold text-slate-900">
@@ -250,6 +310,11 @@ export function CandidatesView({
                 {job.candidates.length}
               </span>{" "}
               candidates
+            </span>
+            <span className="hidden sm:inline-flex items-center gap-1 font-mono text-[11px] text-slate-500 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded-md">
+              <Calculator className="w-3 h-3 text-[#0D9488]" />
+              Weights: Skills {weights.skills}% · Exp {weights.experience}% ·
+              Proj {weights.projects}% · Comm {weights.communication}%
             </span>
             {hasActiveFilters && (
               <button
@@ -283,6 +348,58 @@ export function CandidatesView({
         </div>
       </div>
 
+      {/* Compare Selection Tray */}
+      {compareCandidates.length > 0 && (
+        <div className="rounded-2xl bg-[#0F172A] text-white px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-md">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-teal-300">
+              <Scale className="w-4 h-4" />
+              Compare ({compareCandidates.length}/3):
+            </span>
+            {compareCandidates.map((c) => (
+              <span
+                key={c.id}
+                className="inline-flex items-center gap-1.5 bg-slate-800 border border-slate-700 px-2.5 py-1 rounded-lg font-medium"
+              >
+                {c.candidateName}
+                <span className="font-mono text-teal-300 font-bold">
+                  {c.overallScore}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => toggleCompare(c.id)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                  aria-label={`Remove ${c.candidateName} from comparison`}
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setCompareIds([])}
+              className="px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
+            >
+              Clear
+            </button>
+            <button
+              type="button"
+              disabled={compareCandidates.length < 2}
+              onClick={() => setCompareOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#0D9488] hover:bg-teal-500 text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40"
+            >
+              <Scale className="w-3.5 h-3.5" />
+              {compareCandidates.length < 2
+                ? "Select 1 more to compare"
+                : `Compare ${compareCandidates.length} Side-by-Side`}
+            </button>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700">
           {error}
@@ -313,15 +430,18 @@ export function CandidatesView({
             const criticalGaps = candidate.gaps.filter(
               (g) => g.severity === "CRITICAL",
             ).length;
+            const isCompared = compareIds.includes(candidate.id);
 
             return (
               <article
                 key={candidate.id}
                 onClick={() => onSelectCandidate(candidate)}
                 className={`rounded-2xl bg-white border p-5 shadow-2xs hover:shadow-md transition-all cursor-pointer space-y-4 ${
-                  candidate.keywordStuffingFlag
-                    ? "border-rose-200 hover:border-rose-300"
-                    : "border-slate-200 hover:border-[#0D9488]/60"
+                  isCompared
+                    ? "border-[#0D9488] ring-2 ring-teal-500/20"
+                    : candidate.keywordStuffingFlag
+                      ? "border-rose-200 hover:border-rose-300"
+                      : "border-slate-200 hover:border-[#0D9488]/60"
                 }`}
               >
                 {/* Header Row */}
@@ -396,7 +516,9 @@ export function CandidatesView({
                           </span>
                         )}
                         <span className="font-mono text-[11px] text-slate-400 truncate max-w-[200px]">
-                          {candidate.blindScreened ? "Redacted file" : candidate.fileName}
+                          {candidate.blindScreened
+                            ? "Redacted file"
+                            : candidate.fileName}
                         </span>
                       </div>
 
@@ -406,18 +528,38 @@ export function CandidatesView({
                     </div>
                   </div>
 
-                  {/* Score + Inline Status */}
+                  {/* Score + Compare Toggle + Inline Status */}
                   <div
-                    className="flex md:flex-col items-center md:items-end justify-between gap-2.5 shrink-0"
+                    className="flex md:flex-col items-center md:items-end justify-between gap-2 shrink-0"
                     onClick={(e) => e.stopPropagation()}
                   >
-                    <div
-                      className={`inline-flex items-baseline gap-1 px-3 py-1.5 rounded-xl font-mono font-bold text-lg shadow-xs ${tier.scoreClasses}`}
-                    >
-                      {candidate.overallScore}
-                      <span className="text-[11px] font-medium opacity-80">
-                        /100
-                      </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleCompare(candidate.id)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer ${
+                          isCompared
+                            ? "bg-teal-50 text-[#0F766E] border-teal-300"
+                            : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                        }`}
+                        title="Select up to 3 candidates to compare side by side"
+                      >
+                        {isCompared ? (
+                          <Check className="w-3.5 h-3.5 text-[#0D9488]" />
+                        ) : (
+                          <Scale className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        {isCompared ? "Selected" : "Compare"}
+                      </button>
+
+                      <div
+                        className={`inline-flex items-baseline gap-1 px-3 py-1.5 rounded-xl font-mono font-bold text-lg shadow-xs ${tier.scoreClasses}`}
+                      >
+                        {candidate.overallScore}
+                        <span className="text-[11px] font-medium opacity-80">
+                          /100
+                        </span>
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1.5">
@@ -450,37 +592,74 @@ export function CandidatesView({
                   </div>
                 </div>
 
-                {/* 4-Axis Mini Bars */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-3 border-t border-slate-100">
-                  {[
-                    { label: "Skills", value: candidate.skillsScore },
-                    { label: "Experience", value: candidate.experienceScore },
-                    { label: "Projects", value: candidate.projectsScore },
-                    { label: "Comm.", value: candidate.communicationScore },
-                  ].map((axis) => (
-                    <div key={axis.label} className="space-y-1">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="font-medium text-slate-500">
-                          {axis.label}
-                        </span>
-                        <span className="font-mono font-bold text-slate-800">
-                          {axis.value}
-                        </span>
+                {/* 4-Axis Mini Bars + Transparent Score Math */}
+                <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[
+                      {
+                        label: "Skills",
+                        weight: weights.skills,
+                        value: candidate.skillsScore,
+                      },
+                      {
+                        label: "Experience",
+                        weight: weights.experience,
+                        value: candidate.experienceScore,
+                      },
+                      {
+                        label: "Projects",
+                        weight: weights.projects,
+                        value: candidate.projectsScore,
+                      },
+                      {
+                        label: "Comm.",
+                        weight: weights.communication,
+                        value: candidate.communicationScore,
+                      },
+                    ].map((axis) => (
+                      <div key={axis.label} className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-slate-500">
+                            {axis.label}{" "}
+                            <span className="font-mono text-[10px] text-slate-400">
+                              ({axis.weight}%)
+                            </span>
+                          </span>
+                          <span className="font-mono font-bold text-slate-800">
+                            {axis.value}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              axis.value >= 78
+                                ? "bg-[#0D9488]"
+                                : axis.value >= 55
+                                  ? "bg-amber-500"
+                                  : "bg-rose-500"
+                            }`}
+                            style={{ width: `${axis.value}%` }}
+                          />
+                        </div>
                       </div>
-                      <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className={`h-full rounded-full ${
-                            axis.value >= 78
-                              ? "bg-[#0D9488]"
-                              : axis.value >= 55
-                                ? "bg-amber-500"
-                                : "bg-rose-500"
-                          }`}
-                          style={{ width: `${axis.value}%` }}
-                        />
-                      </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-500 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1.5">
+                    <Calculator className="w-3 h-3 text-[#0D9488] shrink-0" />
+                    <span className="font-sans font-semibold text-slate-600">
+                      Score math:
+                    </span>
+                    <span>
+                      {candidate.skillsScore}×{weights.skills}% +{" "}
+                      {candidate.experienceScore}×{weights.experience}% +{" "}
+                      {candidate.projectsScore}×{weights.projects}% +{" "}
+                      {candidate.communicationScore}×{weights.communication}% =
+                    </span>
+                    <span className="font-bold text-[#0F766E]">
+                      {candidate.overallScore}/100
+                    </span>
+                  </div>
                 </div>
 
                 {/* Evidence Preview Quote */}
@@ -498,6 +677,237 @@ export function CandidatesView({
               </article>
             );
           })}
+        </div>
+      )}
+
+      {/* Side-by-Side Candidate Comparison Modal */}
+      {compareOpen && compareCandidates.length >= 2 && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setCompareOpen(false)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-6xl max-h-[90vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-[#0F172A] px-6 py-4 flex items-center justify-between gap-4">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-teal-300">
+                  <Scale className="w-3.5 h-3.5" />
+                  Side-by-Side Comparison
+                </div>
+                <h2 className="text-base font-bold text-white mt-0.5">
+                  Comparing {compareCandidates.length} Candidates for {job.title}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCompareOpen(false)}
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Close comparison"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto p-6">
+              <div
+                className={`grid gap-4 ${
+                  compareCandidates.length === 2
+                    ? "md:grid-cols-2"
+                    : "md:grid-cols-3"
+                }`}
+              >
+                {compareCandidates.map((c) => {
+                  const tier = tierMeta(c.tier);
+                  const status = statusMeta(c.status);
+                  const maxOverall = Math.max(
+                    ...compareCandidates.map((x) => x.overallScore),
+                  );
+                  const isTopPick = c.overallScore === maxOverall;
+
+                  return (
+                    <div
+                      key={c.id}
+                      className={`rounded-2xl border p-5 flex flex-col justify-between gap-4 ${
+                        isTopPick
+                          ? "border-[#0D9488] bg-teal-50/20"
+                          : "border-slate-200 bg-white"
+                      }`}
+                    >
+                      <div className="space-y-4">
+                        {/* Candidate Header */}
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h3 className="text-base font-bold text-slate-900">
+                                {c.candidateName}
+                              </h3>
+                              {isTopPick && (
+                                <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-[#CCFBF1] text-[#0F766E] border border-teal-200">
+                                  Top Score
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                              <span
+                                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${tier.pillClasses}`}
+                              >
+                                {tier.label}
+                              </span>
+                              <span
+                                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${status.classes}`}
+                              >
+                                {status.label}
+                              </span>
+                            </div>
+                          </div>
+                          <div
+                            className={`px-2.5 py-1 rounded-xl font-mono font-bold text-base shrink-0 ${tier.scoreClasses}`}
+                          >
+                            {c.overallScore}
+                            <span className="text-[10px] opacity-80">/100</span>
+                          </div>
+                        </div>
+
+                        {/* Axis Breakdown */}
+                        <div className="space-y-2 rounded-xl bg-slate-50 border border-slate-200/80 p-3">
+                          {(
+                            [
+                              {
+                                label: "Skills",
+                                weight: weights.skills,
+                                value: c.skillsScore,
+                                key: "skillsScore" as const,
+                              },
+                              {
+                                label: "Experience",
+                                weight: weights.experience,
+                                value: c.experienceScore,
+                                key: "experienceScore" as const,
+                              },
+                              {
+                                label: "Projects",
+                                weight: weights.projects,
+                                value: c.projectsScore,
+                                key: "projectsScore" as const,
+                              },
+                              {
+                                label: "Comm.",
+                                weight: weights.communication,
+                                value: c.communicationScore,
+                                key: "communicationScore" as const,
+                              },
+                            ]
+                          ).map((axis) => {
+                            const bestInRow = Math.max(
+                              ...compareCandidates.map((x) => x[axis.key]),
+                            );
+                            const winsRow = axis.value === bestInRow;
+                            return (
+                              <div key={axis.label} className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px]">
+                                  <span className="text-slate-600 font-medium">
+                                    {axis.label} ({axis.weight}%)
+                                  </span>
+                                  <span
+                                    className={`font-mono font-bold ${
+                                      winsRow
+                                        ? "text-[#0F766E]"
+                                        : "text-slate-700"
+                                    }`}
+                                  >
+                                    {axis.value}
+                                    {winsRow ? " ★" : ""}
+                                  </span>
+                                </div>
+                                <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full ${
+                                      axis.value >= 78
+                                        ? "bg-[#0D9488]"
+                                        : axis.value >= 55
+                                          ? "bg-amber-500"
+                                          : "bg-rose-500"
+                                    }`}
+                                    style={{ width: `${axis.value}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Summary */}
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          {c.summary}
+                        </p>
+
+                        {/* Top Verbatim Evidence */}
+                        <div className="space-y-2">
+                          <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                            Top Resume Evidence
+                          </h4>
+                          {c.strengths.slice(0, 2).map((s, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-xl bg-teal-50/50 border border-teal-200/70 p-2.5 space-y-1"
+                            >
+                              <div className="text-[11px] font-bold text-[#0F766E]">
+                                {s.criterion}
+                              </div>
+                              <p className="text-[11px] text-slate-700 italic leading-relaxed">
+                                &ldquo;{s.quote}&rdquo;
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Gaps */}
+                        <div className="space-y-1.5">
+                          <h4 className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                            Key Gaps ({c.gaps.length})
+                          </h4>
+                          {c.gaps.length === 0 ? (
+                            <p className="text-xs text-slate-500">
+                              No major gaps flagged.
+                            </p>
+                          ) : (
+                            c.gaps.slice(0, 3).map((g, idx) => (
+                              <div
+                                key={idx}
+                                className="flex items-start justify-between gap-2 text-[11px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5"
+                              >
+                                <span className="text-slate-700 font-medium">
+                                  {g.area}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${severityMeta(g.severity)}`}
+                                >
+                                  {g.severity}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCompareOpen(false);
+                          onSelectCandidate(c);
+                        }}
+                        className="w-full py-2 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        Inspect Full Profile →
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </div>
